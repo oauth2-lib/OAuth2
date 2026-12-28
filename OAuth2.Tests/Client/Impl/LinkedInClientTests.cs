@@ -1,7 +1,9 @@
+using System;
 using System.Collections.Specialized;
 using System.Net.Http;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
+using System.Web;
 using FluentAssertions;
 using NSubstitute;
 using NUnit.Framework;
@@ -56,6 +58,29 @@ namespace OAuth2.Tests.Client.Impl
             // Assert
             endpoint.BaseUri.Should().Be("https://www.linkedin.com");
             endpoint.Resource.Should().Be("/oauth/v2/accessToken");
+        }
+
+        [Test]
+        public async Task GetLoginLinkUriWithPkceAsync_SuppliedState_PreservesState()
+        {
+            // Arrange
+            var configuration = new ClientConfiguration
+            {
+                ClientId = "client-id", ClientSecret = "client-secret",
+                RedirectUri = "https://app.example.com/callback", Scope = "openid profile email"
+            };
+            var client = new LinkedInClient(new RequestFactory(), configuration);
+            // https://www.rfc-editor.org/rfc/rfc7636.html#appendix-B
+            const string codeChallenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+
+            // Act
+            var uri = await client.GetLoginLinkUriWithPkceAsync(new PkceAuthorizationRequest("caller-state", codeChallenge));
+
+            // Assert
+            var query = HttpUtility.ParseQueryString(new Uri(uri).Query);
+            query.GetValues("state").Should().Equal("caller-state");
+            query.GetValues("code_challenge").Should().Equal(codeChallenge);
+            query["scope"].Should().Be("openid profile email");
         }
 
         [Test]

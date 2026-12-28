@@ -211,6 +211,24 @@ namespace OAuth2.Tests.Client.Impl
         }
 
         [Test]
+        public async Task GetTokenWithPkceAsync_CustomTokenRequest_IncludesCodeVerifier()
+        {
+            // Arrange
+            // https://www.rfc-editor.org/rfc/rfc7636.html#appendix-B
+            const string codeVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+            _handler.EnqueueResponse(TokenResponse);
+            var parameters = new NameValueCollection { { "code", "code" }, { "state", "state" } };
+
+            // Act
+            await _client.GetTokenWithPkceAsync(new PkceCodeExchangeRequest(parameters, codeVerifier));
+
+            // Assert
+            var form = HttpUtility.ParseQueryString(_handler.SentBodies.Should().ContainSingle().Which!);
+            form.AllKeys.Should().BeEquivalentTo(new[] { "code", "client_id", "client_secret", "redirect_uri", "state", "code_verifier" });
+            form["code_verifier"].Should().Be(codeVerifier);
+        }
+
+        [Test]
         public async Task GetUserInfoAsync_DocumentedEmailResponse_PreservesVerification()
         {
             // Arrange

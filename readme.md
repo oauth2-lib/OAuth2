@@ -64,6 +64,28 @@ app.Run();
 
 Open `/auth/google` to start. Create a client per authentication flow; do not share an instance concurrently. Use `ProviderName` and `Id` to look up a linked account, and follow the [email-verification guidance](#email-verification) before trusting an email address.
 
+### PKCE
+
+PKCE stops a stolen authorization code from being used without a secret that only your application holds. Use it when your provider supports the S256 method. Check the provider's documentation first, because a provider without PKCE support can ignore the challenge without an error.
+
+Before you redirect the user, create a code pair. Keep the verifier with `state` in the same browser session, on the server or in a protected cookie:
+
+```csharp
+var pkce = PkceCodePair.Create();
+// Store state and pkce.CodeVerifier for this login attempt.
+var loginUri = await client.GetLoginLinkUriWithPkceAsync(
+    new PkceAuthorizationRequest(state, pkce.CodeChallenge));
+```
+
+In the callback, validate `state`, then load and remove the stored verifier:
+
+```csharp
+var userInfo = await client.GetUserInfoWithPkceAsync(
+    new PkceCodeExchangeRequest(callbackParameters, codeVerifier));
+```
+
+Use `GetTokenWithPkceAsync` when you need only the access token. The library does not store the verifier, so the callback can use a new client instance. Never put the verifier in a URL or a log.
+
 ### HTTP transport and timeouts
 
 `RequestFactory` shares its HTTP transport across authentication flows. Each call to `CreateClient` returns a separate `RestClient`; headers, authenticators, and timeouts stay on that client. Disposing it leaves the shared transport available. On Windows, Linux, and macOS with .NET 10 or .NET 11, pooled connections expire after two minutes so new connections can refresh DNS. Mobile, browser, and netstandard2.0 builds retain their platform handler. Outside the browser, handler cookies are disabled so they do not cross authentication flows. RestSharp still handles explicit request cookies and same-origin redirects.

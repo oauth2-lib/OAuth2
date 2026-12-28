@@ -119,6 +119,25 @@ namespace OAuth2.Client
         }
 
         /// <summary>
+        /// Returns the login URI for an authorization request that uses PKCE with the S256 challenge method.
+        /// </summary>
+        /// <param name="request">State and code challenge of this attempt.</param>
+        /// <param name="cancellationToken">Optional cancellation token</param>
+        /// <remarks>
+        /// The URI comes from <see cref="GetLoginLinkUriAsync"/>, so provider customizations still apply.
+        /// A provider that does not support PKCE can ignore the challenge without an error.
+        /// </remarks>
+        public async Task<string> GetLoginLinkUriWithPkceAsync(PkceAuthorizationRequest request, CancellationToken cancellationToken = default)
+        {
+            if (request == null)
+                throw new ArgumentNullException(nameof(request));
+
+            var uri = await GetLoginLinkUriAsync(request.State, cancellationToken).ConfigureAwait(false);
+            var separator = uri.IndexOf('?') < 0 ? "?" : "&";
+            return $"{uri}{separator}code_challenge={request.CodeChallenge}&code_challenge_method=S256"; // The challenge is validated base64url, so it needs no escaping
+        }
+
+        /// <summary>
         /// Issues query for access token and returns access token.
         /// </summary>
         /// <param name="parameters">Callback request payload (parameters).</param>
@@ -128,7 +147,24 @@ namespace OAuth2.Client
         {
             GrantType = "authorization_code";
             CheckErrorAndSetState(parameters);
-            await QueryAccessTokenAsync(parameters, cancellationToken);
+            await QueryAccessTokenAsync(parameters, cancellationToken: cancellationToken);
+            return AccessToken!; // Guaranteed non-null: QueryAccessTokenAsync throws if token is missing
+        }
+
+        /// <summary>
+        /// Exchanges an authorization code and its PKCE code verifier for an access token.
+        /// </summary>
+        /// <param name="request">Callback parameters and code verifier of this attempt.</param>
+        /// <param name="cancellationToken">Optional cancellation token</param>
+        /// <remarks>The caller must validate callback state before calling this method.</remarks>
+        public async Task<string> GetTokenWithPkceAsync(PkceCodeExchangeRequest request, CancellationToken cancellationToken = default)
+        {
+            if (request == null)
+                throw new ArgumentNullException(nameof(request));
+
+            GrantType = "authorization_code";
+            CheckErrorAndSetState(request.Parameters);
+            await QueryAccessTokenAsync(request.Parameters, request.CodeVerifier, cancellationToken).ConfigureAwait(false);
             return AccessToken!; // Guaranteed non-null: QueryAccessTokenAsync throws if token is missing
         }
 
@@ -159,7 +195,7 @@ namespace OAuth2.Client
             if (parameters.Count > 0)
             {
                 GrantType = "refresh_token";
-                await QueryAccessTokenAsync(parameters, cancellationToken).ConfigureAwait(false);
+                await QueryAccessTokenAsync(parameters, cancellationToken: cancellationToken).ConfigureAwait(false);
                 return AccessToken!; // Guaranteed non-null: QueryAccessTokenAsync throws if token is missing
             }
             throw new Exception("Token never fetched and refresh token not provided.");
@@ -198,8 +234,9 @@ namespace OAuth2.Client
         /// Issues query for access token and parses response.
         /// </summary>
         /// <param name="parameters">Callback request payload (parameters).</param>
+        /// <param name="codeVerifier">PKCE code verifier, or <c>null</c> when the request does not use PKCE.</param>
         /// <param name="cancellationToken">Optional cancellation token</param>
-        private async Task QueryAccessTokenAsync(NameValueCollection parameters, CancellationToken cancellationToken = default)
+        private async Task QueryAccessTokenAsync(NameValueCollection parameters, string? codeVerifier = null, CancellationToken cancellationToken = default)
         {
             var client = _factory.CreateClient(AccessTokenServiceEndpoint);
             var request = _factory.CreateRequest(AccessTokenServiceEndpoint, Method.Post);
@@ -211,6 +248,10 @@ namespace OAuth2.Client
                 Parameters = parameters,
                 Configuration = Configuration
             });
+
+            // Added after the hook because some providers build the token request without calling the base hook.
+            if (codeVerifier != null)
+                request.AddParameter("code_verifier", codeVerifier);
 
             var response = await client.ExecuteAndVerifyAsync(request, cancellationToken).ConfigureAwait(false);
 
@@ -343,7 +384,19 @@ namespace OAuth2.Client
         {
             GrantType = "authorization_code";
             CheckErrorAndSetState(parameters);
-            await QueryAccessTokenAsync(parameters, cancellationToken).ConfigureAwait(false);
+            await QueryAccessTokenAsync(parameters, cancellationToken: cancellationToken).ConfigureAwait(false);
+            return await GetUserInfoAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Exchanges an authorization code and its PKCE code verifier, then obtains user information.
+        /// </summary>
+        /// <param name="request">Callback parameters and code verifier of this attempt.</param>
+        /// <param name="cancellationToken">Optional cancellation token</param>
+        /// <remarks>The caller must validate callback state before calling this method.</remarks>
+        public async Task<UserInfo> GetUserInfoWithPkceAsync(PkceCodeExchangeRequest request, CancellationToken cancellationToken = default)
+        {
+            await GetTokenWithPkceAsync(request, cancellationToken).ConfigureAwait(false);
             return await GetUserInfoAsync(cancellationToken).ConfigureAwait(false);
         }
     }

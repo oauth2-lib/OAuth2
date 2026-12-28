@@ -23,6 +23,10 @@ namespace OAuth2.Tests.Client
     [TestFixture]
     public class OAuth2ClientTests
     {
+        // https://www.rfc-editor.org/rfc/rfc7636.html#appendix-B
+        private const string CodeVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+        private const string CodeChallenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+
         private OAuth2ClientDescendant _descendant = null!;
         private IRequestFactory _factory = null!;
         private MockHttpMessageHandler _handler = null!;
@@ -207,6 +211,22 @@ namespace OAuth2.Tests.Client
         }
 
         [Test]
+        public async Task GetCurrentToken_AfterPkceExchange_OmitsCodeVerifier()
+        {
+            // Arrange
+            _handler.EnqueueResponse(/* lang=json */ """{"access_token":"token","refresh_token":"refresh-token"}""");
+            _handler.EnqueueResponse(/* lang=json */ """{"access_token":"new-token"}""");
+            await _descendant.GetTokenWithPkceAsync(new PkceCodeExchangeRequest(new NameValueCollection { { "code", "code" } }, CodeVerifier));
+
+            // Act
+            await _descendant.GetCurrentTokenAsync(forceUpdate: true);
+
+            // Assert
+            var form = System.Web.HttpUtility.ParseQueryString(_handler.SentBodies.Last()!);
+            form.AllKeys.Should().BeEquivalentTo(new[] { "refresh_token", "client_id", "client_secret", "grant_type" });
+        }
+
+        [Test]
         public async Task GetCurrentToken_NewRefreshToken_UpdatesRefreshToken()
         {
             // arrange
@@ -241,6 +261,116 @@ namespace OAuth2.Tests.Client
 
             // assert
             Assert.That(_descendant.RefreshToken, Is.EqualTo(currentRefreshToken));
+        }
+
+        [TestCase("")]
+        [TestCase("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk=")]
+        [TestCase("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw/cM")]
+        public void GetLoginLinkUriWithPkce_InvalidChallenge_Throws(string codeChallenge)
+        {
+            // Act & Assert
+            FluentActions.Invoking(() => new PkceAuthorizationRequest("state", codeChallenge)).Should().Throw<ArgumentException>();
+        }
+
+        [Test]
+        public void GetLoginLinkUriWithPkce_MissingState_Throws()
+        {
+            // Act & Assert
+            FluentActions.Invoking(() => new PkceAuthorizationRequest("", CodeChallenge)).Should().Throw<ArgumentException>();
+        }
+
+        [Test]
+        public async Task GetLoginLinkUriWithPkce_ValidRequest_AddsOnlyS256Challenge()
+        {
+            // Arrange
+            var request = new PkceAuthorizationRequest("state+&=", CodeChallenge);
+
+            // Act
+            var uri = await _descendant.GetLoginLinkUriWithPkceAsync(request);
+
+            // Assert
+            var query = System.Web.HttpUtility.ParseQueryString(new Uri(uri).Query);
+            query.AllKeys.Should().BeEquivalentTo(new[]
+            {
+                "response_type", "client_id", "redirect_uri", "scope", "state", "code_challenge", "code_challenge_method"
+            });
+            query["state"].Should().Be("state+&=");
+            query["code_challenge"].Should().Be(CodeChallenge);
+            query["code_challenge_method"].Should().Be("S256");
+        }
+
+        [Test]
+        public async Task GetToken_WithoutPkce_OmitsCodeVerifier()
+        {
+            // Arrange
+            _handler.EnqueueResponse("access_token=token");
+
+            // Act
+            await _descendant.GetTokenAsync(new NameValueCollection { { "code", "code" } });
+
+            // Assert
+            var form = System.Web.HttpUtility.ParseQueryString(_handler.SentBodies.Single()!);
+            form.AllKeys.Should().BeEquivalentTo(new[] { "code", "client_id", "client_secret", "redirect_uri", "grant_type" });
+        }
+
+        [Test]
+        public async Task GetTokenWithPkce_ErrorParameter_ThrowsBeforeRequest()
+        {
+            // Arrange
+            var request = new PkceCodeExchangeRequest(new NameValueCollection { { "error", "access_denied" } }, CodeVerifier);
+
+            // Act & Assert
+            var exception = await _descendant.Awaiting(x => x.GetTokenWithPkceAsync(request)).Should().ThrowAsync<UnexpectedResponseException>();
+            exception.Which.ErrorCode.Should().Be("access_denied");
+            _handler.SentRequests.Should().BeEmpty();
+        }
+
+        [TestCase(null)]
+        [TestCase("short")]
+        public void GetTokenWithPkce_InvalidVerifier_Throws(string? codeVerifier)
+        {
+            // Act & Assert
+            FluentActions.Invoking(() => new PkceCodeExchangeRequest(new NameValueCollection(), codeVerifier!)).Should().Throw<ArgumentException>();
+        }
+
+        [Test]
+        public async Task GetTokenWithPkce_ValidRequest_SendsVerifierInBody()
+        {
+            // Arrange
+            _handler.EnqueueResponse("access_token=token");
+            var request = new PkceCodeExchangeRequest(new NameValueCollection { { "code", "code" }, { "state", "state" } }, CodeVerifier);
+
+            // Act
+            var token = await _descendant.GetTokenWithPkceAsync(request);
+
+            // Assert
+            token.Should().Be("token");
+            _descendant.State.Should().Be("state");
+            _handler.SentRequests.Single().RequestUri!.Query.Should().BeEmpty();
+            var form = System.Web.HttpUtility.ParseQueryString(_handler.SentBodies.Single()!);
+            form.AllKeys.Should().BeEquivalentTo(new[] { "code", "client_id", "client_secret", "redirect_uri", "grant_type", "code_verifier" });
+            form["grant_type"].Should().Be("authorization_code");
+            form["code_verifier"].Should().Be(CodeVerifier);
+        }
+
+        [Test]
+        public async Task GetUserInfoWithPkce_ValidRequest_SendsVerifierOnlyInTokenRequest()
+        {
+            // Arrange
+            _handler.EnqueueResponse("access_token=token");
+            _handler.EnqueueResponse("content");
+            var request = new PkceCodeExchangeRequest(new NameValueCollection { { "code", "code" } }, CodeVerifier);
+
+            // Act
+            var info = await _descendant.GetUserInfoWithPkceAsync(request);
+
+            // Assert
+            info.Id.Should().Be("content");
+            info.ProviderName.Should().Be("OAuth2ClientTest");
+            _handler.SentRequests.Should().HaveCount(2);
+            _handler.SentBodies[0].Should().Contain("code_verifier=" + CodeVerifier);
+            _handler.SentRequests[1].RequestUri!.AbsoluteUri.Should().NotContain(CodeVerifier);
+            (_handler.SentBodies[1] ?? String.Empty).Should().NotContain(CodeVerifier);
         }
 
         class OAuth2ClientDescendant : OAuth2Client
